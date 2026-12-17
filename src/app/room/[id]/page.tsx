@@ -153,17 +153,19 @@ export default function RoomPage() {
 
   useEffect(() => {
     let active = true;
+    let unsubscribe = () => {};
+
     ensureSignedIn().then((id) => {
       if (!active) return;
       setUid(id);
       setDisplayName((prev) => prev || `Guest-${id.slice(-4).toUpperCase()}`);
-    });
 
-    const unsubscribe = subscribeToRoom(roomId, (data) => {
-      if (!active) return;
-      setRoom(data.room);
-      setMembers(data.members);
-      setVotes(data.votes);
+      unsubscribe = subscribeToRoom(roomId, (data) => {
+        if (!active) return;
+        setRoom(data.room);
+        setMembers(data.members);
+        setVotes(data.votes);
+      });
     });
 
     return () => {
