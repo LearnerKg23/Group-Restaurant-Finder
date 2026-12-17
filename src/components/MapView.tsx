@@ -33,11 +33,10 @@ export default function MapView({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const layerGroupRef = useRef<L.LayerGroup | null>(null);
-  const tileLayerRef = useRef<L.TileLayer | null>(null);
   const onMapClickRef = useRef(onMapClick);
   const onSelectRestaurantRef = useRef(onSelectRestaurant);
   const hasAutoFittedRef = useRef(false);
-  const [darkLabels, setDarkLabels] = useState(true);
+  const [darkMap, setDarkMap] = useState(true);
 
   onMapClickRef.current = onMapClick;
   onSelectRestaurantRef.current = onSelectRestaurant;
@@ -52,13 +51,10 @@ export default function MapView({
       zoomControl: false,
     });
 
-    const tiles = L.tileLayer(
-      'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-      {
-        attribution: '&copy; OpenStreetMap &copy; CARTO',
-        maxZoom: 19,
-      }
-    ).addTo(map);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap contributors',
+      maxZoom: 19,
+    }).addTo(map);
 
     const group = L.layerGroup().addTo(map);
 
@@ -67,25 +63,14 @@ export default function MapView({
     });
 
     mapRef.current = map;
-    tileLayerRef.current = tiles;
     layerGroupRef.current = group;
 
     return () => {
       map.remove();
       mapRef.current = null;
-      tileLayerRef.current = null;
       layerGroupRef.current = null;
     };
   }, []);
-
-  // Switch between labeled dark tiles and minimal dark tiles
-  useEffect(() => {
-    if (!tileLayerRef.current) return;
-    const style = darkLabels ? 'dark_all' : 'dark_nolabels';
-    tileLayerRef.current.setUrl(
-      `https://{s}.basemaps.cartocdn.com/${style}/{z}/{x}/{y}{r}.png`
-    );
-  }, [darkLabels]);
 
   // Sync markers, Welzl circle, center crosshair, and route lines
   useEffect(() => {
@@ -228,7 +213,11 @@ export default function MapView({
   };
 
   return (
-    <div className="relative h-full w-full overflow-hidden rounded-2xl border border-zinc-800/90 bg-[#0f0f11]">
+    <div
+      className={`relative h-full w-full overflow-hidden rounded-2xl border border-zinc-800/90 bg-[#0f0f11] ${
+        darkMap ? 'dark-map-tiles' : ''
+      }`}
+    >
       <div ref={containerRef} className="h-full w-full" />
 
       {/* Top-right HUD compass / MEC lock indicator */}
@@ -287,9 +276,9 @@ export default function MapView({
         </button>
         <button
           type="button"
-          onClick={() => setDarkLabels((prev) => !prev)}
-          aria-label="Toggle map labels"
-          title="Toggle street labels"
+          onClick={() => setDarkMap((prev) => !prev)}
+          aria-label="Toggle dark map theme"
+          title={darkMap ? 'Switch to light street map' : 'Switch to dark HUD map'}
           className="flex h-8 w-8 items-center justify-center rounded-xl text-zinc-300 transition hover:bg-zinc-800 hover:text-white"
         >
           <Layers className="h-4 w-4" />

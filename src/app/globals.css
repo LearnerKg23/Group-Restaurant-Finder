@@ -58,6 +58,10 @@ dialog::backdrop {
   font-family: inherit !important;
 }
 
+.dark-map-tiles .leaflet-tile-pane {
+  filter: invert(100%) hue-rotate(180deg) brightness(88%) contrast(95%) grayscale(75%);
+}
+
 .leaflet-control-attribution {
   background: rgba(15, 15, 17, 0.72) !important;
   color: #71717a !important;
