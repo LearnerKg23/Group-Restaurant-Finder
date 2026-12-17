@@ -1,0 +1,82 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --bg-canvas: #0f0f11;
+  --bg-surface: #18181b;
+  --bg-elevated: #202024;
+  --border-subtle: #27272a;
+  --accent-mint: #4ade80;
+  --accent-amber: #eab308;
+  --scrollbar-track: #141417;
+  --scrollbar-thumb: #3f3f46;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+@supports not (scrollbar-color: auto) {
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  *::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+  *::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 9999px;
+  }
+}
+
+html,
+body {
+  background-color: var(--bg-canvas);
+  color: #f4f4f5;
+  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  overflow-x: hidden;
+}
+
+/* Accessible focus outlines */
+:where(a:any-link, button, input, select):focus-visible {
+  outline: 2px solid var(--accent-mint);
+  outline-offset: 2px;
+}
+
+/* Modal dialog scroll containment (Modern Web Guidance) */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+dialog::backdrop {
+  background: rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Leaflet dark HUD adjustments */
+.leaflet-container {
+  background: #0f0f11 !important;
+  font-family: inherit !important;
+}
+
+.leaflet-control-attribution {
+  background: rgba(15, 15, 17, 0.72) !important;
+  color: #71717a !important;
+  font-size: 10px !important;
+  border-top-left-radius: 6px;
+}
+.leaflet-control-attribution a {
+  color: #a1a1aa !important;
+}
+
+.dark-tooltip {
+  background: rgba(24, 24, 27, 0.94) !important;
+  border: 1px solid #3f3f46 !important;
+  color: #f4f4f5 !important;
+  border-radius: 8px !important;
+  padding: 4px 8px !important;
+  font-size: 12px !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5) !important;
+}
+.dark-tooltip::before {
+  display: none !important;
+}
