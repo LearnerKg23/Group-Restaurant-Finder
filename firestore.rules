@@ -1,0 +1,221 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Authentication:
+    //   - Users sign in with Firebase Anonymous Auth (request.auth != null).
+    //
+    // Collection: rooms
+    // Document ID: {roomId} (room code string)
+    // Fields:
+    //   - code: string (required, immutable, 4-12 chars)
+    //   - createdAt: number (required, immutable, > 0)
+    //   - cuisineFilter: string (required, enum: 'all' | 'italian' | 'indian' | 'asian' | 'mexican' | 'cafe' | 'fast_food')
+    //   - algorithmMode: string (required, enum: 'mec' | 'median')
+    //   - winningPlaceId: string | null (required, null on create, 1-120 chars when set)
+    //   - hostId: string (required, immutable, equals creator's request.auth.uid, 1-128 chars)
+    //
+    // Subcollection: rooms/{roomId}/members
+    // Document ID: {memberId} (must equal member's request.auth.uid)
+    // Fields:
+    //   - id: string (required, immutable, equals memberId)
+    //   - name: string (required, 1-40 chars)
+    //   - location: map (required, exact keys ['lat', 'lng'])
+    //       - lat: number (required, -90 to 90)
+    //       - lng: number (required, -180 to 180)
+    //   - travelMode: string (required, enum: 'driving' | 'walking' | 'cycling')
+    //   - updatedAt: number (required, > 0)
+    //
+    // Subcollection: rooms/{roomId}/votes
+    // Document ID: {placeId}
+    // Fields:
+    //   - placeId: string (required, immutable, equals document ID, 1-120 chars)
+    //   - voterIds: list<string> (required, max 50 items, each user may only toggle their own uid)
+    //
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the user is authenticated (including Anonymous Auth)
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the resource by document ID
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Validate required fields exist
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    // Validate document contains only allowed fields
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    // Validate immutable fields have not changed on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Verify parent room document exists to prevent orphaned subcollection access
+    function roomExists(roomId) {
+      return exists(/databases/$(database)/documents/rooms/$(roomId));
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidRoom(data) {
+      let allowedKeys = [
+        'code',
+        'createdAt',
+        'cuisineFilter',
+        'algorithmMode',
+        'winningPlaceId',
+        'hostId'
+      ];
+      return hasRequiredFields(data, allowedKeys)
+        && hasOnlyAllowedFields(data, allowedKeys)
+        && data.code is string
+        && data.code.size() >= 4
+        && data.code.size() <= 12
+        && data.createdAt is number
+        && data.createdAt > 0
+        && data.cuisineFilter in ['all', 'italian', 'indian', 'asian', 'mexican', 'cafe', 'fast_food']
+        && data.algorithmMode in ['mec', 'median']
+        && (
+          data.winningPlaceId == null ||
+          (data.winningPlaceId is string && data.winningPlaceId.size() > 0 && data.winningPlaceId.size() <= 120)
+        )
+        && data.hostId is string
+        && data.hostId.size() > 0
+        && data.hostId.size() <= 128;
+    }
+
+    function isValidLocation(location) {
+      return location is map
+        && hasRequiredFields(location, ['lat', 'lng'])
+        && hasOnlyAllowedFields(location, ['lat', 'lng'])
+        && location.lat is number
+        && location.lat >= -90
+        && location.lat <= 90
+        && location.lng is number
+        && location.lng >= -180
+        && location.lng <= 180;
+    }
+
+    function isValidMember(data, memberId) {
+      let allowedKeys = ['id', 'name', 'location', 'travelMode', 'updatedAt'];
+      return hasRequiredFields(data, allowedKeys)
+        && hasOnlyAllowedFields(data, allowedKeys)
+        && data.id is string
+        && data.id == memberId
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 40
+        && isValidLocation(data.location)
+        && data.travelMode in ['driving', 'walking', 'cycling']
+        && data.updatedAt is number
+        && data.updatedAt > 0;
+    }
+
+    function isValidVote(data, docPlaceId) {
+      let allowedKeys = ['placeId', 'voterIds'];
+      return hasRequiredFields(data, allowedKeys)
+        && hasOnlyAllowedFields(data, allowedKeys)
+        && data.placeId is string
+        && data.placeId == docPlaceId
+        && data.placeId.size() >= 1
+        && data.placeId.size() <= 120
+        && data.voterIds is list
+        && data.voterIds.size() <= 50;
+    }
+
+    function isValidVoteToggle() {
+      let oldVotes = resource.data.voterIds;
+      let newVotes = request.resource.data.voterIds;
+      let uid = request.auth.uid;
+      let addingSelf = !(uid in oldVotes)
+        && (uid in newVotes)
+        && newVotes.hasAll(oldVotes)
+        && newVotes.size() == oldVotes.size() + 1;
+      let removingSelf = (uid in oldVotes)
+        && !(uid in newVotes)
+        && oldVotes.hasAll(newVotes)
+        && newVotes.size() == oldVotes.size() - 1;
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['voterIds'])
+        && newVotes.toSet().size() == newVotes.size()
+        && (addingSelf || removingSelf);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /rooms/{roomId} {
+      // Allow single-document fetch by room ID, but deny collection listing to prevent room enumeration
+      allow get: if isAuthenticated();
+      allow list: if false;
+
+      allow create: if isAuthenticated()
+        && isValidRoom(request.resource.data)
+        && request.resource.data.hostId == request.auth.uid
+        && request.resource.data.winningPlaceId == null;
+
+      allow update: if isAuthenticated()
+        && isValidRoom(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['cuisineFilter', 'algorithmMode', 'winningPlaceId'])
+        && areImmutableFieldsUnchanged(['code', 'createdAt', 'hostId']);
+
+      allow delete: if isAuthenticated()
+        && resource.data.hostId == request.auth.uid;
+
+      match /members/{memberId} {
+        allow read: if isAuthenticated() && roomExists(roomId);
+
+        allow create: if isOwner(memberId)
+          && roomExists(roomId)
+          && isValidMember(request.resource.data, memberId);
+
+        allow update: if isOwner(memberId)
+          && roomExists(roomId)
+          && isValidMember(request.resource.data, memberId);
+
+        allow delete: if isOwner(memberId);
+      }
+
+      match /votes/{placeId} {
+        allow read: if isAuthenticated() && roomExists(roomId);
+
+        allow create: if isAuthenticated()
+          && roomExists(roomId)
+          && isValidVote(request.resource.data, placeId)
+          && request.resource.data.voterIds.size() == 1
+          && request.resource.data.voterIds[0] == request.auth.uid;
+
+        allow update: if isAuthenticated()
+          && roomExists(roomId)
+          && isValidVote(request.resource.data, placeId)
+          && resource.data.voterIds is list
+          && isValidVoteToggle();
+
+        allow delete: if false;
+      }
+    }
+
+    // Explicit default deny for all other paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
