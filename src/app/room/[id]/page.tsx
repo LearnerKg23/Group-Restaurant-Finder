@@ -398,6 +398,8 @@ export default function RoomPage() {
             <form onSubmit={handleAddressSearch} className="relative flex items-center">
               <Search className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-zinc-500" />
               <input
+                id="room-address-search"
+                name="addressQuery"
                 type="text"
                 aria-label="Search your starting address"
                 value={addressQuery}
@@ -451,6 +453,7 @@ export default function RoomPage() {
             </label>
             <select
               id="algo-select"
+              name="algorithmMode"
               value={algorithmMode}
               onChange={(e) =>
                 updateRoomSettings(roomId, {
@@ -547,6 +550,7 @@ export default function RoomPage() {
             members={members}
             currentMemberId={uid}
             circle={circle}
+            algorithmMode={algorithmMode}
             restaurants={rankedWithVotes}
             selectedRestaurantId={selectedRestaurant?.id ?? null}
             showCircle={showCircle}
@@ -622,6 +626,7 @@ export default function RoomPage() {
                   <div className="flex gap-1.5">
                     <input
                       id="member-name"
+                      name="displayName"
                       type="text"
                       maxLength={40}
                       value={displayName}
@@ -632,6 +637,8 @@ export default function RoomPage() {
                       className="h-8 flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 text-xs text-white"
                     />
                     <select
+                      id="member-travel-mode"
+                      name="travelMode"
                       aria-label="Your travel mode"
                       value={travelMode}
                       onChange={(e) => {

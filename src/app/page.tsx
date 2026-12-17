@@ -96,6 +96,7 @@ export default function HomePage() {
               </label>
               <input
                 id="room-code"
+                name="roomCode"
                 type="text"
                 value={joinCode}
                 onChange={(e) => setJoinCode(e.target.value.toUpperCase())}

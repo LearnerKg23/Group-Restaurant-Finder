@@ -3,12 +3,19 @@
 import { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import { Crosshair, Layers, LocateFixed, Minus, Plus } from 'lucide-react';
-import type { GeoCircle, LatLng, Member, RestaurantCandidate } from '@/lib/types';
+import type {
+  AlgorithmMode,
+  GeoCircle,
+  LatLng,
+  Member,
+  RestaurantCandidate,
+} from '@/lib/types';
 
 interface MapViewProps {
   members: Member[];
   currentMemberId?: string;
   circle: GeoCircle | null;
+  algorithmMode?: AlgorithmMode;
   restaurants?: RestaurantCandidate[];
   selectedRestaurantId?: string | null;
   showCircle?: boolean;
@@ -23,6 +30,7 @@ export default function MapView({
   members,
   currentMemberId,
   circle,
+  algorithmMode = 'mec',
   restaurants = [],
   selectedRestaurantId = null,
   showCircle = true,
@@ -106,13 +114,8 @@ export default function MapView({
       });
       L.marker([circle.center.lat, circle.center.lng], {
         icon: centerIcon,
-        interactive: true,
-      })
-        .bindTooltip('Optimal Meeting Center', {
-          direction: 'top',
-          className: 'dark-tooltip',
-        })
-        .addTo(group);
+        interactive: false,
+      }).addTo(group);
       boundsPoints.push([circle.center.lat, circle.center.lng]);
     }
 
@@ -220,10 +223,12 @@ export default function MapView({
     >
       <div ref={containerRef} className="h-full w-full" />
 
-      {/* Top-right HUD compass / MEC lock indicator */}
+      {/* Top-right HUD compass / algorithm lock indicator */}
       {circle && (
         <div className="pointer-events-none absolute right-4 top-4 z-[400] hidden sm:flex flex-col items-center justify-center rounded-full border border-zinc-700/70 bg-zinc-950/85 p-3 backdrop-blur-md shadow-2xl h-20 w-20">
-          <span className="text-[9px] uppercase tracking-widest text-zinc-500">MEC</span>
+          <span className="text-[9px] uppercase tracking-widest text-zinc-500">
+            {algorithmMode === 'median' ? 'MEDIAN' : 'MEC'}
+          </span>
           <span className="text-xs font-semibold text-emerald-400">
             {circle.radiusMeters >= 1000
               ? `${(circle.radiusMeters / 1000).toFixed(1)} km`

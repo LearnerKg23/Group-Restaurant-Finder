@@ -68,6 +68,85 @@ function categorizeOsmPlace(tags: Record<string, string | undefined>): {
   };
 }
 
+const OVERPASS_ENDPOINTS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+];
+
+async function fetchFromPhotonFallback(
+  center: LatLng,
+  radiusMeters: number
+): Promise<
+  Array<{
+    id: string;
+    name: string;
+    cuisine: string;
+    category: CuisineFilter;
+    address?: string;
+    location: LatLng;
+  }>
+> {
+  const queries = ['restaurant', 'cafe'];
+  const results = await Promise.all(
+    queries.map(async (q) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      try {
+        const url = `https://photon.komoot.io/api/?q=${q}&lat=${center.lat}&lon=${center.lng}&limit=20`;
+        const res = await fetch(url, {
+          headers: { Accept: 'application/json', 'User-Agent': 'GroupRestaurantFinder/1.0' },
+          signal: controller.signal,
+        });
+        if (!res.ok) return [];
+        const data = await res.json();
+        const features: Array<{
+          geometry?: { coordinates?: [number, number] };
+          properties?: Record<string, string | number | undefined>;
+        }> = data.features || [];
+
+        return features
+          .map((f) => {
+            const coords = f.geometry?.coordinates;
+            const props = f.properties || {};
+            const name = typeof props.name === 'string' ? props.name : '';
+            if (!coords || !name) return null;
+            const location = { lat: coords[1], lng: coords[0] };
+            if (haversineMeters(center, location) > Math.max(radiusMeters, 5000)) {
+              return null;
+            }
+            const osmValue = typeof props.osm_value === 'string' ? props.osm_value : q;
+            const { category, cuisineLabel } = categorizeOsmPlace({
+              amenity: osmValue,
+              cuisine: typeof props.cuisine === 'string' ? props.cuisine : undefined,
+            });
+            const street = [props.housenumber, props.street].filter(Boolean).join(' ');
+            return {
+              id: `photon_${props.osm_id ?? `${location.lat.toFixed(5)}_${location.lng.toFixed(5)}`}`,
+              name,
+              cuisine: cuisineLabel,
+              category,
+              address: street || (typeof props.district === 'string' ? props.district : undefined),
+              location,
+            };
+          })
+          .filter((x): x is NonNullable<typeof x> => x !== null);
+      } catch {
+        return [];
+      } finally {
+        clearTimeout(timer);
+      }
+    })
+  );
+
+  const deduped = new Map<string, (typeof results)[number][number]>();
+  for (const list of results) {
+    for (const item of list) {
+      deduped.set(item.name.toLowerCase(), item);
+    }
+  }
+  return Array.from(deduped.values());
+}
+
 async function fetchOverpassPlaces(
   center: LatLng,
   radiusMeters: number
@@ -81,53 +160,71 @@ async function fetchOverpassPlaces(
     location: LatLng;
   }>
 > {
-  const query = `[out:json][timeout:10];(
+  const query = `[out:json][timeout:8];(
     node["amenity"~"restaurant|cafe|fast_food"]["name"](around:${radiusMeters},${center.lat},${center.lng});
     way["amenity"~"restaurant|cafe|fast_food"]["name"](around:${radiusMeters},${center.lat},${center.lng});
   );out center 60;`;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 9000);
+  let lastError: Error | null = null;
 
-  try {
-    const res = await fetch('https://overpass-api.de/api/interpreter', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: `data=${encodeURIComponent(query)}`,
-      signal: controller.signal,
-    });
-    if (!res.ok) throw new Error(`Overpass HTTP ${res.status}`);
-    const data = await res.json();
-    const elements: Array<{
-      id: number;
-      type: string;
-      lat?: number;
-      lon?: number;
-      center?: { lat: number; lon: number };
-      tags?: Record<string, string>;
-    }> = data.elements || [];
+  for (const endpoint of OVERPASS_ENDPOINTS) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+          Accept: 'application/json, text/plain, */*',
+          'User-Agent': 'GroupRestaurantFinder/1.0 (https://github.com/LearnerKg23/Group-Restaurant-Finder)',
+        },
+        body: `data=${encodeURIComponent(query)}`,
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        lastError = new Error(`Overpass HTTP ${res.status}`);
+        continue;
+      }
+      const data = await res.json();
+      const elements: Array<{
+        id: number;
+        type: string;
+        lat?: number;
+        lon?: number;
+        center?: { lat: number; lon: number };
+        tags?: Record<string, string>;
+      }> = data.elements || [];
 
-    return elements
-      .map((el) => {
-        const lat = el.lat ?? el.center?.lat;
-        const lng = el.lon ?? el.center?.lon;
-        const tags = el.tags || {};
-        if (lat === undefined || lng === undefined || !tags.name) return null;
-        const { category, cuisineLabel } = categorizeOsmPlace(tags);
-        const street = [tags['addr:housenumber'], tags['addr:street']].filter(Boolean).join(' ');
-        return {
-          id: `${el.type}_${el.id}`,
-          name: tags.name,
-          cuisine: cuisineLabel,
-          category,
-          address: street || tags['addr:suburb'] || undefined,
-          location: { lat, lng },
-        };
-      })
-      .filter((x): x is NonNullable<typeof x> => x !== null);
-  } finally {
-    clearTimeout(timer);
+      return elements
+        .map((el) => {
+          const lat = el.lat ?? el.center?.lat;
+          const lng = el.lon ?? el.center?.lon;
+          const tags = el.tags || {};
+          if (lat === undefined || lng === undefined || !tags.name) return null;
+          const { category, cuisineLabel } = categorizeOsmPlace(tags);
+          const street = [tags['addr:housenumber'], tags['addr:street']].filter(Boolean).join(' ');
+          return {
+            id: `${el.type}_${el.id}`,
+            name: tags.name,
+            cuisine: cuisineLabel,
+            category,
+            address: street || tags['addr:suburb'] || undefined,
+            location: { lat, lng },
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null);
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error('Overpass mirror failed');
+    } finally {
+      clearTimeout(timer);
+    }
   }
+
+  // Fallback to Komoot Photon (OpenStreetMap) if Overpass mirrors reject serverless IP or time out
+  const photonPlaces = await fetchFromPhotonFallback(center, radiusMeters);
+  if (photonPlaces.length > 0) return photonPlaces;
+
+  throw lastError ?? new Error('Unable to reach OpenStreetMap restaurant services');
 }
 
 async function fetchOsrmMatrixForMode(
