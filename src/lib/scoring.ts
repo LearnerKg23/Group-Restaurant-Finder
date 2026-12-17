@@ -1,4 +1,4 @@
-import type { RestaurantCandidate } from './types';
+import type { RestaurantCandidate, VoteRecord } from './types';
 
 export interface FairnessMetrics {
   maxEta: number;
@@ -42,4 +42,20 @@ export function rankRestaurants(
   candidates: RestaurantCandidate[]
 ): RestaurantCandidate[] {
   return [...candidates].sort((a, b) => a.penaltyScore - b.penaltyScore);
+}
+
+/**
+ * Sorts candidates by live vote count descending, breaking ties by fairness (lowest penalty).
+ */
+export function sortWithVotes(
+  candidates: RestaurantCandidate[],
+  votes: VoteRecord[]
+): Array<RestaurantCandidate & { voteCount: number; voterIds: string[] }> {
+  const voteMap = new Map(votes.map((v) => [v.placeId, v.voterIds]));
+  return candidates
+    .map((c) => {
+      const voterIds = voteMap.get(c.id) ?? [];
+      return { ...c, voterIds, voteCount: voterIds.length };
+    })
+    .sort((a, b) => b.voteCount - a.voteCount || a.penaltyScore - b.penaltyScore);
 }

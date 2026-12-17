@@ -6,9 +6,12 @@ import { useParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Compass,
   Copy,
+  ExternalLink,
   HelpCircle,
   Home,
   Loader2,
@@ -16,6 +19,8 @@ import {
   Navigation,
   Search,
   Sparkles,
+  ThumbsUp,
+  Trophy,
   Users,
   Utensils,
   X,
@@ -24,9 +29,11 @@ import {
   ensureSignedIn,
   isFirebaseConfigured,
   subscribeToRoom,
+  toggleVote,
   updateRoomSettings,
   upsertMember,
 } from '@/lib/firebase';
+import { sortWithVotes } from '@/lib/scoring';
 import type {
   AlgorithmMode,
   CuisineFilter,
@@ -139,6 +146,7 @@ export default function RoomPage() {
   const [loadingRecs, setLoadingRecs] = useState(false);
 
   const [activeTab, setActiveTab] = useState<'members' | 'restaurants'>('members');
+  const [panelCollapsed, setPanelCollapsed] = useState(false);
   const [showCircle, setShowCircle] = useState(true);
   const [showRoutes, setShowRoutes] = useState(true);
   const helpDialogRef = useRef<HTMLDialogElement | null>(null);
@@ -179,13 +187,23 @@ export default function RoomPage() {
       : computeWelzlGeoCircle(coords);
   }, [members, algorithmMode]);
 
-  const selectedRestaurant = useMemo(
-    () => restaurants.find((r) => r.id === selectedRestaurantId) ?? restaurants[0] ?? null,
-    [restaurants, selectedRestaurantId]
+  const rankedWithVotes = useMemo(
+    () => sortWithVotes(restaurants, votes),
+    [restaurants, votes]
   );
 
-  const topFairness = restaurants[0]?.fairnessScore ?? null;
-  const topAvgEta = restaurants[0]?.meanEta ?? null;
+  const selectedRestaurant = useMemo(
+    () =>
+      rankedWithVotes.find((r) => r.id === selectedRestaurantId) ??
+      rankedWithVotes[0] ??
+      null,
+    [rankedWithVotes, selectedRestaurantId]
+  );
+
+  const leadingWinner = rankedWithVotes.find((r) => r.voteCount > 0) ?? null;
+  const topFairness = rankedWithVotes[0]?.fairnessScore ?? null;
+  const topAvgEta = rankedWithVotes[0]?.meanEta ?? null;
+  const hasLargeSpread = Boolean(circle && circle.radiusMeters > 10000 && members.length >= 3);
 
   const saveLocation = async (location: LatLng, overrideMode?: TravelMode) => {
     if (!uid) return;
@@ -502,6 +520,21 @@ export default function RoomPage() {
           })}
         </div>
 
+        {hasLargeSpread && algorithmMode === 'mec' && (
+          <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-200">
+            <span>
+              Large spread (&gt;10 km) detected—switch to Geometric Median to avoid pulling the center toward an outlier.
+            </span>
+            <button
+              type="button"
+              onClick={() => updateRoomSettings(roomId, { algorithmMode: 'median' })}
+              className="shrink-0 rounded-lg bg-amber-400/20 px-2 py-0.5 text-[11px] font-medium text-amber-300 hover:bg-amber-400/30"
+            >
+              Switch
+            </button>
+          </div>
+        )}
+
         {statusMsg && (
           <div className="mb-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-300">
             {statusMsg}
@@ -514,7 +547,7 @@ export default function RoomPage() {
             members={members}
             currentMemberId={uid}
             circle={circle}
-            restaurants={restaurants}
+            restaurants={rankedWithVotes}
             selectedRestaurantId={selectedRestaurant?.id ?? null}
             showCircle={showCircle}
             showRoutes={showRoutes}
@@ -522,15 +555,23 @@ export default function RoomPage() {
             onSelectRestaurant={(id) => {
               setSelectedRestaurantId(id);
               setActiveTab('restaurants');
+              setPanelCollapsed(false);
             }}
           />
 
-          <aside className="absolute left-3 top-3 bottom-10 z-[400] flex w-80 sm:w-[22rem] max-w-[calc(100%-1.5rem)] flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#18181b]/95 p-4 backdrop-blur-md shadow-2xl">
-            <div className="mb-3 flex items-center justify-between border-b border-zinc-800 pb-2.5">
+          <aside
+            className={`absolute left-3 top-3 z-[400] flex w-80 sm:w-[22rem] max-w-[calc(100%-1.5rem)] flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#18181b]/95 p-4 backdrop-blur-md shadow-2xl ${
+              panelCollapsed ? 'h-auto' : 'bottom-10'
+            }`}
+          >
+            <div className={`flex items-center justify-between ${panelCollapsed ? '' : 'mb-3 border-b border-zinc-800 pb-2.5'}`}>
               <div className="flex gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setActiveTab('members')}
+                  onClick={() => {
+                    setActiveTab('members');
+                    setPanelCollapsed(false);
+                  }}
                   className={`rounded-lg px-2.5 py-1 text-xs font-medium ${
                     activeTab === 'members'
                       ? 'bg-zinc-800 text-white'
@@ -541,22 +582,35 @@ export default function RoomPage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setActiveTab('restaurants')}
+                  onClick={() => {
+                    setActiveTab('restaurants');
+                    setPanelCollapsed(false);
+                  }}
                   className={`rounded-lg px-2.5 py-1 text-xs font-medium ${
                     activeTab === 'restaurants'
                       ? 'bg-zinc-800 text-white'
                       : 'text-zinc-400 hover:text-zinc-200'
                   }`}
                 >
-                  Places ({restaurants.length})
+                  Places ({rankedWithVotes.length})
                 </button>
               </div>
-              <span className="rounded-full bg-emerald-400/15 px-2 py-0.5 text-[10px] font-medium text-emerald-400">
-                Live
-              </span>
+              <div className="flex items-center gap-1.5">
+                <span className="rounded-full bg-emerald-400/15 px-2 py-0.5 text-[10px] font-medium text-emerald-400">
+                  Live
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPanelCollapsed((v) => !v)}
+                  aria-label={panelCollapsed ? 'Expand panel' : 'Collapse panel'}
+                  className="flex h-6 w-6 items-center justify-center rounded-lg text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                >
+                  {panelCollapsed ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
+                </button>
+              </div>
             </div>
 
-            {activeTab === 'members' ? (
+            {!panelCollapsed && (activeTab === 'members' ? (
               <div className="flex flex-1 flex-col gap-3 overflow-y-auto pr-1">
                 <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-900/70 p-3">
                   <label
@@ -636,6 +690,26 @@ export default function RoomPage() {
                   </div>
                 ) : (
                   <>
+                    {leadingWinner && (
+                      <div className="flex items-center justify-between rounded-xl border border-emerald-400/35 bg-emerald-400/10 px-3 py-2 text-xs">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <Trophy className="h-4 w-4 shrink-0 text-amber-400" />
+                          <span className="truncate font-medium text-emerald-200">
+                            Leading: {leadingWinner.name} ({leadingWinner.voteCount} vote
+                            {leadingWinner.voteCount === 1 ? '' : 's'})
+                          </span>
+                        </div>
+                        <a
+                          href={`https://www.google.com/maps/dir/?api=1&destination=${leadingWinner.location.lat},${leadingWinner.location.lng}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="ml-2 flex shrink-0 items-center gap-1 rounded-lg bg-emerald-400 px-2 py-1 text-[10px] font-semibold text-zinc-950 hover:bg-emerald-300"
+                        >
+                          Go <ExternalLink className="h-3 w-3" />
+                        </a>
+                      </div>
+                    )}
+
                     {/* Floating Selected Restaurant Detail HUD */}
                     <div className="rounded-xl border border-zinc-800 bg-zinc-900/80 p-3">
                       <div className="flex items-start justify-between gap-2">
@@ -686,35 +760,83 @@ export default function RoomPage() {
                           ))}
                         </div>
                       </div>
+
+                      <div className="mt-2.5 flex gap-2">
+                        <button
+                          type="button"
+                          aria-pressed={selectedRestaurant.voterIds.includes(uid)}
+                          onClick={() =>
+                            toggleVote(
+                              roomId,
+                              selectedRestaurant.id,
+                              uid,
+                              selectedRestaurant.voterIds.includes(uid)
+                            )
+                          }
+                          className={`flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg text-xs font-medium transition ${
+                            selectedRestaurant.voterIds.includes(uid)
+                              ? 'bg-emerald-400 text-zinc-950'
+                              : 'border border-zinc-700 bg-zinc-800 text-zinc-100 hover:bg-zinc-700'
+                          }`}
+                        >
+                          <ThumbsUp className="h-3.5 w-3.5" />
+                          {selectedRestaurant.voterIds.includes(uid) ? 'Voted' : 'Upvote'} (
+                          {selectedRestaurant.voteCount})
+                        </button>
+
+                        <a
+                          href={`https://www.google.com/maps/dir/?api=1&destination=${selectedRestaurant.location.lat},${selectedRestaurant.location.lng}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="flex h-8 items-center justify-center gap-1 rounded-lg border border-zinc-700 bg-zinc-950 px-3 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+                        >
+                          Directions
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      </div>
                     </div>
 
                     {/* Ranked Candidate List */}
                     <ul className="space-y-1.5">
-                      {restaurants.map((r, idx) => {
+                      {rankedWithVotes.map((r, idx) => {
                         const isSel = r.id === selectedRestaurant.id;
+                        const hasVoted = r.voterIds.includes(uid);
                         return (
                           <li key={r.id}>
-                            <button
-                              type="button"
-                              onClick={() => setSelectedRestaurantId(r.id)}
-                              className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-xs transition ${
+                            <div
+                              className={`flex items-center justify-between rounded-xl border px-3 py-2 text-xs transition ${
                                 isSel
                                   ? 'border-emerald-400/50 bg-emerald-400/10 text-white'
                                   : 'border-zinc-800 bg-zinc-900/50 text-zinc-300 hover:bg-zinc-800/70'
                               }`}
                             >
-                              <div className="min-w-0 pr-2">
+                              <button
+                                type="button"
+                                onClick={() => setSelectedRestaurantId(r.id)}
+                                className="min-w-0 flex-1 pr-2 text-left"
+                              >
                                 <div className="truncate font-medium">
                                   #{idx + 1} {r.name}
                                 </div>
                                 <div className="truncate text-[10px] text-zinc-400">
-                                  Avg {r.meanEta}m · Max {r.maxEta}m
+                                  Avg {r.meanEta}m · Max {r.maxEta}m · {r.fairnessScore}% Fair
                                 </div>
-                              </div>
-                              <span className="shrink-0 font-semibold text-emerald-400">
-                                {r.fairnessScore}%
-                              </span>
-                            </button>
+                              </button>
+                              <button
+                                type="button"
+                                aria-pressed={hasVoted}
+                                aria-label={`Upvote ${r.name}`}
+                                onClick={() => toggleVote(roomId, r.id, uid, hasVoted)}
+                                className={`flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium ${
+                                  hasVoted
+                                    ? 'bg-emerald-400 text-zinc-950'
+                                    : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
+                                }`}
+                              >
+                                <ThumbsUp className="h-3 w-3" />
+                                {r.voteCount}
+                              </button>
+                            </div>
                           </li>
                         );
                       })}
@@ -722,7 +844,7 @@ export default function RoomPage() {
                   </>
                 )}
               </div>
-            )}
+            ))}
           </aside>
         </main>
       </div>

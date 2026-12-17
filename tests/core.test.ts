@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { computeFairnessMetrics, rankRestaurants } from '../src/lib/scoring';
+import {
+  computeFairnessMetrics,
+  rankRestaurants,
+  sortWithVotes,
+} from '../src/lib/scoring';
 import type { LatLng, Point2D, RestaurantCandidate } from '../src/lib/types';
 import {
   computeGeometricMedianCircle,
@@ -131,5 +135,34 @@ describe('Fairness Scoring Engine', () => {
       mk('fair', { a: 14, b: 16 }),
     ]);
     expect(ranked[0].id).toBe('fair');
+  });
+
+  it('sorts by live votes descending and breaks ties by fairness score', () => {
+    const mk = (id: string, etas: Record<string, number>): RestaurantCandidate => ({
+      id,
+      name: id,
+      cuisine: 'Cafe',
+      category: 'cafe',
+      location: { lat: 0, lng: 0 },
+      etasMinutes: etas,
+      ...computeFairnessMetrics(etas),
+    });
+
+    const a = mk('a-unfair', { u1: 2, u2: 36 });
+    const b = mk('b-fair', { u1: 14, u2: 15 });
+    const c = mk('c-winner', { u1: 18, u2: 20 });
+
+    const sorted = sortWithVotes(
+      [a, b, c],
+      [
+        { placeId: 'a-unfair', voterIds: ['u1'] },
+        { placeId: 'b-fair', voterIds: ['u1'] },
+        { placeId: 'c-winner', voterIds: ['u1', 'u2'] },
+      ]
+    );
+
+    expect(sorted[0].id).toBe('c-winner');
+    expect(sorted[1].id).toBe('b-fair');
+    expect(sorted[2].id).toBe('a-unfair');
   });
 });
