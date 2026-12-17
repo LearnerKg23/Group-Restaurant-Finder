@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { LatLng, Point2D } from '../src/lib/types';
+import { computeFairnessMetrics, rankRestaurants } from '../src/lib/scoring';
+import type { LatLng, Point2D, RestaurantCandidate } from '../src/lib/types';
 import {
   computeGeometricMedianCircle,
   computeWelzlGeoCircle,
@@ -100,5 +101,35 @@ describe('Geographic MEC & Geometric Median', () => {
     const mecToCluster = haversineMeters(mec.center, withOutlier[0]);
     const medianToCluster = haversineMeters(median.center, withOutlier[0]);
     expect(medianToCluster).toBeLessThan(mecToCluster);
+  });
+});
+
+describe('Fairness Scoring Engine', () => {
+  it('ranks balanced travel times higher than lopsided ones with same mean', () => {
+    const balanced = computeFairnessMetrics({ a: 15, b: 16, c: 14 });
+    const lopsided = computeFairnessMetrics({ a: 2, b: 2, c: 41 });
+
+    expect(balanced.meanEta).toBe(15);
+    expect(lopsided.meanEta).toBe(15);
+    expect(balanced.fairnessScore).toBeGreaterThan(lopsided.fairnessScore);
+    expect(balanced.penaltyScore).toBeLessThan(lopsided.penaltyScore);
+  });
+
+  it('sorts candidates ascending by penaltyScore', () => {
+    const mk = (id: string, etas: Record<string, number>): RestaurantCandidate => ({
+      id,
+      name: id,
+      cuisine: 'Italian',
+      category: 'italian',
+      location: { lat: 0, lng: 0 },
+      etasMinutes: etas,
+      ...computeFairnessMetrics(etas),
+    });
+
+    const ranked = rankRestaurants([
+      mk('unfair', { a: 2, b: 40 }),
+      mk('fair', { a: 14, b: 16 }),
+    ]);
+    expect(ranked[0].id).toBe('fair');
   });
 });

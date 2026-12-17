@@ -3,13 +3,15 @@
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  Clock,
   Compass,
   Copy,
   HelpCircle,
   Home,
+  Loader2,
   MapPin,
   Navigation,
   Search,
@@ -30,6 +32,7 @@ import type {
   CuisineFilter,
   LatLng,
   Member,
+  RestaurantCandidate,
   Room,
   TravelMode,
   VoteRecord,
@@ -55,6 +58,67 @@ const CUISINES: { value: CuisineFilter; label: string }[] = [
   { value: 'fast_food', label: 'Quick Bites' },
 ];
 
+function RadialGauge({
+  value,
+  max,
+  label,
+  unit,
+  badge,
+  color,
+}: {
+  value: number;
+  max: number;
+  label: string;
+  unit: string;
+  badge: string;
+  color: string;
+}) {
+  const pct = Math.max(0, Math.min(1, max > 0 ? value / max : 0));
+  const r = 30;
+  const c = 2 * Math.PI * r;
+  const dashOffset = c * (1 - pct * 0.75);
+
+  return (
+    <div className="flex flex-col items-center rounded-xl border border-zinc-800 bg-zinc-950/75 p-2.5">
+      <div className="mb-1 flex w-full items-center justify-between text-[10px]">
+        <span className="text-zinc-400">{label}</span>
+        <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-medium" style={{ color }}>
+          {badge}
+        </span>
+      </div>
+      <div className="relative flex h-20 w-20 items-center justify-center">
+        <svg viewBox="0 0 80 80" className="h-20 w-20 rotate-[135deg]" aria-hidden="true">
+          <circle
+            cx="40"
+            cy="40"
+            r={r}
+            fill="none"
+            stroke="#27272a"
+            strokeWidth="6"
+            strokeDasharray={`${c * 0.75} ${c}`}
+            strokeLinecap="round"
+          />
+          <circle
+            cx="40"
+            cy="40"
+            r={r}
+            fill="none"
+            stroke={color}
+            strokeWidth="6"
+            strokeDasharray={`${c * 0.75} ${c}`}
+            strokeDashoffset={dashOffset}
+            strokeLinecap="round"
+          />
+        </svg>
+        <div className="absolute inset-0 flex flex-col items-center justify-center">
+          <span className="text-sm font-bold text-white">{value}</span>
+          <span className="text-[10px] text-zinc-400">{unit}</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function RoomPage() {
   const params = useParams<{ id: string }>();
   const roomId = (params?.id || 'DEMO').toUpperCase();
@@ -70,12 +134,15 @@ export default function RoomPage() {
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
+  const [restaurants, setRestaurants] = useState<RestaurantCandidate[]>([]);
+  const [selectedRestaurantId, setSelectedRestaurantId] = useState<string | null>(null);
+  const [loadingRecs, setLoadingRecs] = useState(false);
+
   const [activeTab, setActiveTab] = useState<'members' | 'restaurants'>('members');
   const [showCircle, setShowCircle] = useState(true);
   const [showRoutes, setShowRoutes] = useState(true);
   const helpDialogRef = useRef<HTMLDialogElement | null>(null);
 
-  // Sign in anonymously (or local UID) and subscribe to room updates
   useEffect(() => {
     let active = true;
     ensureSignedIn().then((id) => {
@@ -112,6 +179,14 @@ export default function RoomPage() {
       : computeWelzlGeoCircle(coords);
   }, [members, algorithmMode]);
 
+  const selectedRestaurant = useMemo(
+    () => restaurants.find((r) => r.id === selectedRestaurantId) ?? restaurants[0] ?? null,
+    [restaurants, selectedRestaurantId]
+  );
+
+  const topFairness = restaurants[0]?.fairnessScore ?? null;
+  const topAvgEta = restaurants[0]?.meanEta ?? null;
+
   const saveLocation = async (location: LatLng, overrideMode?: TravelMode) => {
     if (!uid) return;
     await upsertMember(roomId, {
@@ -122,6 +197,43 @@ export default function RoomPage() {
       updatedAt: Date.now(),
     });
   };
+
+  const handleFindRestaurants = useCallback(async () => {
+    if (!circle || members.length === 0) {
+      setStatusMsg('Drop at least 1 pin on the map before searching restaurants.');
+      return;
+    }
+    setLoadingRecs(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch('/api/recommend', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          members,
+          center: circle.center,
+          radiusMeters: circle.radiusMeters,
+          cuisineFilter,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to fetch recommendations');
+
+      const list: RestaurantCandidate[] = data.restaurants || [];
+      setRestaurants(list);
+      setSelectedRestaurantId(list[0]?.id ?? null);
+      setActiveTab('restaurants');
+      if (list.length === 0) {
+        setStatusMsg('No restaurants found in this area. Try moving pins or widening search.');
+      } else if (data.filterFallbackUsed) {
+        setStatusMsg('No exact cuisine matches nearby—showing all nearby restaurants.');
+      }
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Recommendation lookup failed.');
+    } finally {
+      setLoadingRecs(false);
+    }
+  }, [circle, cuisineFilter, members]);
 
   const handleUseGps = () => {
     if (!navigator.geolocation) {
@@ -247,10 +359,20 @@ export default function RoomPage() {
               </strong>
             </span>
             <span className="rounded-full border border-zinc-800 bg-[#18181b] px-3 py-1 text-xs text-zinc-300">
-              Votes <strong className="ml-1 text-emerald-400">{votes.length}</strong>
+              Top Match{' '}
+              <strong className="ml-1 text-emerald-400">
+                {topFairness !== null ? `${topFairness}%` : '—'}
+              </strong>
             </span>
-            <span className="hidden sm:inline-flex rounded-full border border-zinc-800 bg-[#18181b] px-3 py-1 text-xs text-zinc-400">
-              {isFirebaseConfigured ? 'Firestore Live' : 'Local Multi-Tab Sync'}
+            <span className="hidden md:inline-flex rounded-full border border-zinc-800 bg-[#18181b] px-3 py-1 text-xs text-zinc-300">
+              Avg ETA{' '}
+              <strong className="ml-1 text-white">
+                {topAvgEta !== null ? `${topAvgEta} min` : '—'}
+              </strong>
+            </span>
+            <span className="hidden lg:inline-flex rounded-full border border-zinc-800 bg-[#18181b] px-3 py-1 text-xs text-zinc-400">
+              {isFirebaseConfigured ? 'Firestore Live' : 'Local Multi-Tab'} · Votes:{' '}
+              {votes.reduce((s, v) => s + v.voterIds.length, 0)}
             </span>
           </div>
 
@@ -272,7 +394,11 @@ export default function RoomPage() {
               onClick={handleCopyInvite}
               className="flex h-8 items-center gap-1.5 rounded-full border border-zinc-700 bg-[#18181b] px-3 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
             >
-              {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5 text-zinc-400" />}
+              {copied ? (
+                <Check className="h-3.5 w-3.5 text-emerald-400" />
+              ) : (
+                <Copy className="h-3.5 w-3.5 text-zinc-400" />
+              )}
               <span>Room #{roomId}</span>
             </button>
           </div>
@@ -283,11 +409,25 @@ export default function RoomPage() {
           <div>
             <h1 className="text-xl font-bold tracking-tight text-white">Group Dining Finder</h1>
             <p className="text-xs text-zinc-400">
-              Click anywhere on the dark map to drop or move your pin
+              Click map to drop pins, then run fairness discovery
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleFindRestaurants}
+              disabled={loadingRecs || members.length === 0}
+              className="flex h-8 items-center gap-1.5 rounded-xl bg-emerald-400 px-3.5 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-300 disabled:opacity-50"
+            >
+              {loadingRecs ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Compass className="h-3.5 w-3.5" />
+              )}
+              {loadingRecs ? 'Scoring...' : 'Find Restaurants'}
+            </button>
+
             <label htmlFor="algo-select" className="sr-only">
               Meeting Point Algorithm
             </label>
@@ -374,12 +514,18 @@ export default function RoomPage() {
             members={members}
             currentMemberId={uid}
             circle={circle}
+            restaurants={restaurants}
+            selectedRestaurantId={selectedRestaurant?.id ?? null}
             showCircle={showCircle}
             showRoutes={showRoutes}
             onMapClick={(loc) => saveLocation(loc)}
+            onSelectRestaurant={(id) => {
+              setSelectedRestaurantId(id);
+              setActiveTab('restaurants');
+            }}
           />
 
-          <aside className="absolute left-3 top-3 bottom-10 z-[400] flex w-80 max-w-[calc(100%-1.5rem)] flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#18181b]/95 p-4 backdrop-blur-md shadow-2xl">
+          <aside className="absolute left-3 top-3 bottom-10 z-[400] flex w-80 sm:w-[22rem] max-w-[calc(100%-1.5rem)] flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#18181b]/95 p-4 backdrop-blur-md shadow-2xl">
             <div className="mb-3 flex items-center justify-between border-b border-zinc-800 pb-2.5">
               <div className="flex gap-1.5">
                 <button
@@ -402,7 +548,7 @@ export default function RoomPage() {
                       : 'text-zinc-400 hover:text-zinc-200'
                   }`}
                 >
-                  Restaurants
+                  Places ({restaurants.length})
                 </button>
               </div>
               <span className="rounded-full bg-emerald-400/15 px-2 py-0.5 text-[10px] font-medium text-emerald-400">
@@ -413,7 +559,10 @@ export default function RoomPage() {
             {activeTab === 'members' ? (
               <div className="flex flex-1 flex-col gap-3 overflow-y-auto pr-1">
                 <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-900/70 p-3">
-                  <label htmlFor="member-name" className="block text-[11px] font-medium text-zinc-400">
+                  <label
+                    htmlFor="member-name"
+                    className="block text-[11px] font-medium text-zinc-400"
+                  >
                     Your Name &amp; Travel Mode
                   </label>
                   <div className="flex gap-1.5">
@@ -479,9 +628,99 @@ export default function RoomPage() {
                 </ul>
               </div>
             ) : (
-              <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center text-xs text-zinc-400">
-                <Compass className="h-6 w-6 text-amber-400" />
-                <p>Restaurant discovery &amp; fairness ranking is coming in Milestone 4.</p>
+              <div className="flex flex-1 flex-col gap-3 overflow-y-auto pr-1">
+                {!selectedRestaurant ? (
+                  <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center text-xs text-zinc-400">
+                    <Compass className="h-6 w-6 text-amber-400" />
+                    <p>Click &ldquo;Find Restaurants&rdquo; to discover &amp; score nearby spots.</p>
+                  </div>
+                ) : (
+                  <>
+                    {/* Floating Selected Restaurant Detail HUD */}
+                    <div className="rounded-xl border border-zinc-800 bg-zinc-900/80 p-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <h2 className="text-sm font-semibold text-white">
+                            {selectedRestaurant.name}
+                          </h2>
+                          <p className="text-[11px] capitalize text-zinc-400">
+                            {selectedRestaurant.cuisine}
+                            {selectedRestaurant.address ? ` · ${selectedRestaurant.address}` : ''}
+                          </p>
+                        </div>
+                        <span className="shrink-0 rounded-full bg-emerald-400/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-400">
+                          {selectedRestaurant.fairnessScore}% Fair
+                        </span>
+                      </div>
+
+                      <div className="mt-2.5 grid grid-cols-2 gap-2">
+                        <RadialGauge
+                          value={selectedRestaurant.fairnessScore}
+                          max={100}
+                          label="Fairness"
+                          unit="/ 100"
+                          badge={selectedRestaurant.fairnessScore >= 75 ? 'High' : 'Mid'}
+                          color="#4ade80"
+                        />
+                        <RadialGauge
+                          value={Math.round(selectedRestaurant.meanEta)}
+                          max={60}
+                          label="Avg ETA"
+                          unit={`±${Math.round(selectedRestaurant.stdDevEta)}m`}
+                          badge={`Max ${Math.round(selectedRestaurant.maxEta)}m`}
+                          color="#eab308"
+                        />
+                      </div>
+
+                      <div className="mt-2.5 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-200">
+                        <div className="mb-1 flex items-center gap-1 font-medium text-amber-300">
+                          <Clock className="h-3 w-3" />
+                          <span>Per-Member Travel Times</span>
+                        </div>
+                        <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-zinc-200">
+                          {members.map((m) => (
+                            <span key={m.id}>
+                              {m.name}:{' '}
+                              <strong>{selectedRestaurant.etasMinutes[m.id] ?? '—'}m</strong>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Ranked Candidate List */}
+                    <ul className="space-y-1.5">
+                      {restaurants.map((r, idx) => {
+                        const isSel = r.id === selectedRestaurant.id;
+                        return (
+                          <li key={r.id}>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedRestaurantId(r.id)}
+                              className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-xs transition ${
+                                isSel
+                                  ? 'border-emerald-400/50 bg-emerald-400/10 text-white'
+                                  : 'border-zinc-800 bg-zinc-900/50 text-zinc-300 hover:bg-zinc-800/70'
+                              }`}
+                            >
+                              <div className="min-w-0 pr-2">
+                                <div className="truncate font-medium">
+                                  #{idx + 1} {r.name}
+                                </div>
+                                <div className="truncate text-[10px] text-zinc-400">
+                                  Avg {r.meanEta}m · Max {r.maxEta}m
+                                </div>
+                              </div>
+                              <span className="shrink-0 font-semibold text-emerald-400">
+                                {r.fairnessScore}%
+                              </span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </>
+                )}
               </div>
             )}
           </aside>
@@ -519,6 +758,11 @@ export default function RoomPage() {
             <strong className="text-amber-400">2. Geometric Median (Outlier Safe):</strong>{' '}
             Uses Weiszfeld&apos;s algorithm to minimize total travel distance—staying closer to
             the main group if one person is very far away.
+          </p>
+          <p>
+            <strong className="text-sky-400">3. Fairness Score:</strong>{' '}
+            Combines max commute (45%), travel-time spread (35%), and mean commute (20%) across
+            real OSRM road/foot/bike durations.
           </p>
         </div>
       </dialog>
